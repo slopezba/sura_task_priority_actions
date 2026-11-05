@@ -1,0 +1,15 @@
+# Trigger AFTER closing the selected gripper. This action never moves the robot.
+# The captured grasp is zero load: output is the wrench CHANGE since capture.
+# wrench_sign=-1 follows the observed wrist sensor sign (default); +1 is net ON robot.
+string arm                     # left or right; only one estimation at a time.
+float64 duration_sec           # 0: run until canceled; >0: succeed after this duration.
+---
+bool success
+string message
+geometry_msgs/PoseStamped grasp_pose
+geometry_msgs/WrenchStamped predicted_wrench # Output frame axes AND origin (ee_base_link by default).
+---
+geometry_msgs/PoseStamped grasp_pose   # Frozen reference in world_frame.
+geometry_msgs/PoseStamped current_pose
+geometry_msgs/Vector3 displacement     # Contact displacement in world axes, metres.
+geometry_msgs/WrenchStamped predicted_wrench # Incremental wrench, configured sign, output frame origin/axes.

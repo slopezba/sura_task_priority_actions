@@ -1,0 +1,19 @@
+/**:
+  ros__parameters:
+    world_frame: world_ned
+    # Remaining parameters are read at lifecycle configure time.
+    settle_time_sec: 0.5
+    state_max_age_sec: 0.5
+    object_pose_max_age_sec: 1.0
+    control_rate_hz: 20.0
+    tf_timeout_sec: 0.05
+    hold_confirmation_timeout_sec: 1.0
+    target_ack_position_tolerance: 0.00001
+    target_ack_orientation_tolerance: 0.00001
+    # Empty topics derive from robot_namespace and task_id. Override for remapped controllers.
+    arms.left.task_id: left_pose
+    arms.left.target_topic: ""
+    arms.left.state_topic: ""
+    arms.right.task_id: right_pose
+    arms.right.target_topic: ""
+    arms.right.state_topic: ""

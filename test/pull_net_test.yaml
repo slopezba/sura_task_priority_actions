@@ -1,0 +1,16 @@
+/**:
+  ros__parameters:
+    controller_node: /test_pull/fake_controller
+    force_topic: /test_pull/wrench
+    compensation_gains: [0.001, 0.001, 0.001, 0.002, 0.002, 0.002]
+    force_limit: 20.0
+    torque_limit: 5.0
+    preparation_timeout_sec: 1.0
+    stop_timeout_sec: 0.8
+    state_max_age_sec: 0.3
+    wrench_max_age_sec: 0.3
+    settle_time_sec: 0.1
+    position_tolerance: 0.005
+    filter_time_constant_sec: 0.05
+    max_reference_lead: 0.04
+    path_samples: 31

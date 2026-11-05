@@ -1,0 +1,25 @@
+# Desired external reaction ON the robot. Origin and axes of this frame are
+# frozen at acceptance; header.stamp does not schedule execution.
+geometry_msgs/WrenchStamped target_wrench
+# Empty uses the configured force_topic (right wrist by default).
+string force_topic
+float64 max_displacement             # Maximum base displacement norm, metres.
+float64 timeout_sec                  # Total monotonic deadline including HOLDING.
+---
+bool success                        # No automatic success: regulate until cancel/timeout.
+string reason
+string message
+bool hold_confirmed
+bool force_reached                  # Only the four controllable effort errors.
+geometry_msgs/Vector3 displacement   # In initial body axes.
+float64[4] controlled_error          # World Fx,Fy,Fz and base yaw moment error.
+---
+string phase                        # PREPARING, REGULATING, HOLDING, STOPPING
+bool force_reached
+geometry_msgs/WrenchStamped measured_wrench  # Filtered, sign-corrected, at wrist.
+geometry_msgs/WrenchStamped target_wrench    # Target transformed to current wrist.
+geometry_msgs/Wrench wrench_error
+float64[4] controlled_error
+geometry_msgs/Vector3 displacement
+geometry_msgs/TwistStamped feedforward
+float64 remaining_sec

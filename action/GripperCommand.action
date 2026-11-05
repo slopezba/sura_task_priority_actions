@@ -1,0 +1,22 @@
+# All positions/distances are axis_a metres, speed is metres/second.
+# Required goal fields: no implicit zero/default substitution.
+string arm                         # left | right
+string command                     # open | close
+float64 speed                      # Positive magnitude; server selects direction.
+float64 min_position               # Requested lower limit, within configured hardware limits.
+float64 max_position               # Requested upper limit.
+float64 position_tolerance         # Stop this close to the requested limit.
+float64 movement_threshold         # Maximum position range considered stationary.
+float64 stall_time_sec             # Continuous stationary duration after startup grace.
+float64 timeout_sec                # Overall wall-clock deadline.
+---
+bool success
+bool limit_reached
+bool stalled                       # Possible contact when closing; not proof of a grasp.
+float64 final_position
+string message
+---
+float64 position
+float64 commanded_velocity
+float64 stationary_time_sec
+float64 elapsed_sec

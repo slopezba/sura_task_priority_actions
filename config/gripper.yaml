@@ -1,0 +1,19 @@
+/**:
+  ros__parameters:
+    control_rate_hz: 50.0
+    state_max_age_sec: 0.5
+    startup_grace_sec: 0.3
+    # Empty names derive from robot_namespace. Override for remapped hardware.
+    joint_states_topic: ""
+    arms.left.joint_name: ""
+    arms.left.command_topic: ""
+    arms.left.min_position: 0.0
+    arms.left.max_position: 0.015
+    arms.left.max_speed: 0.01
+    arms.left.close_at_upper_limit: false
+    arms.right.joint_name: ""
+    arms.right.command_topic: ""
+    arms.right.min_position: 0.0
+    arms.right.max_position: 0.015
+    arms.right.max_speed: 0.01
+    arms.right.close_at_upper_limit: false

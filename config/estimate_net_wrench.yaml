@@ -1,0 +1,80 @@
+/**:
+  ros__parameters:
+    world_frame: world_ned
+    control_rate_hz: 30.0
+    tf_max_age_sec: 0.3
+    capture_timeout_sec: 2.0
+    # Convención del sensor observado: invierte fuerza y momento (seis componentes).
+    # +1.0 recupera la reacción externa de la red sobre el robot.
+    wrench_sign: -1.0
+    # Predeterminado: curva ajustada aproximadamente a las mesetas de la imagen.
+    force_model: calibrated_pull
+    # Distancia TOTAL desde el agarre (m), con holgura de 5.5 cm, y fuerza (N).
+    calibration.distance: [0.0, 0.055, 0.2, 0.4, 0.6]
+    # Original: [0, 0, 7, 17, 35] N. Ajuste visual sin datos crudos ni tara conocida.
+    # 60 cm se prolonga con la ganancia alta (~0.625); no es una nueva medición.
+    calibration.force: [0.0, 0.0, 4.9, 10.6, 21.9]
+    # Más allá de 60 cm prolonga la pendiente final: 56.5 N/m. No está medido.
+    # false mantiene 21.9 N a partir de 60 cm; tampoco predice endurecimiento posterior.
+    calibration.extrapolate: true
+    # El resto de propiedades físicas solo se usa con force_model: physics.
+    # Perfil nominal de cirtesub_stonefish/config/cirtesub_net.yaml; sin calibración real.
+    model_calibrated: false
+    # La pose capturada es el cero: se resta el esfuerzo inicial en ejes del mundo.
+    # La salida representa el incremento de wrench desde el agarre.
+    # false: offsets desde el contacto capturado, expresados en ejes del mundo.
+    # true: coordenadas absolutas de los apoyos en world_frame.
+    # Los apoyos permanecen fijos durante la acción. Una terna xyz por rama.
+    anchors_absolute: true
+    # Dos amarres superiores de CIRTESUB: wall_y - clearance = 4.0 - 0.01.
+    # Exigen que world_frame esté alineado con las coordenadas del tanque simulado.
+    # No se fijan las esquinas inferiores: en este escenario están libres.
+    anchors: [-1.2, -3.99, -0.7, -1.2, 3.99, -0.7]
+    # Rigideces equivalentes de malla, N/m; NO el módulo de Young del hilo.
+    stiffness: [20.0, 20.0]  # Solo mesh.enabled=false.
+    damping: [1.0, 1.0]  # N s/m, amortiguación axial.
+    initial_tension: [0.0, 0.0]  # N por rama al capturar.
+    # Opcional: una longitud natural por rama (m). Si está presente tiene prioridad
+    # sobre initial_tension. Si se omite: L0 = distancia_inicial - tensión/k.
+    # rest_lengths: [3.0, 3.0]
+    arms.left.tool_frame: ""   # cirtesub/alpha_left/standard_jaws_tool
+    arms.right.tool_frame: ""  # cirtesub/alpha_right/standard_jaws_tool
+    arms.left.output_frame: ""   # cirtesub/alpha_left/ee_base_link
+    arms.right.output_frame: ""  # cirtesub/alpha_right/ee_base_link
+    # Contacto en ejes del tool. El wrench se transporta al origen de output_frame.
+    arms.left.contact_offset: [0.0, 0.0, 0.0]
+    arms.right.contact_offset: [0.0, 0.0, 0.0]
+    gravity: [0.0, 0.0, 9.81]  # NED; cambiar si se utiliza ENU.
+    effective_mass: 0.0       # kg de red/plomos efectivamente soportados por la pinza.
+    displaced_volume: 0.0     # m³ correspondientes; peso sumergido = (m-rho*V)*g.
+    water_current: [0.0, 0.0, 0.0]  # m/s en world_frame.
+    water_density: 1000.0
+    cn: 1.2
+    ct: 0.01
+    viscosity: 0.000001       # m²/s; 0 usa cn constante.
+    twine_diameter: 0.0025    # m; mismo diámetro del escenario CIRTESUB.
+    hydro_axis: [0.0, 1.0, 0.0]  # Orientación equivalente de hilos en ejes del mundo.
+    hydro_length: 0.0         # Solo modo manual: m de hilo equivalente; 0 desactiva arrastre.
+
+    # Geometría/materiales de la simulación. No necesita cargar Stonefish.
+    # Este bloque sustituye effective_mass, displaced_volume, hydro_length,
+    # stiffness y damping cuando mesh.enabled=true.
+    mesh.enabled: true
+    mesh.width: 5.0
+    mesh.height: 3.0
+    mesh.bar: 0.015             # Distancia entre nudos (lado del rombo), NO su diagonal.
+    mesh.opening_deg: 90.0     # Diagonales nominales de la malla: unos 21.2 x 21.2 mm.
+    mesh.twine_density: 1140.0 # kg/m³.
+    mesh.twine_modulus: 1000000000.0  # Pa.
+    mesh.knot_diameter: 0.006
+    mesh.knot_stiffness: 0.05  # N m/rad.
+    mesh.frame_diameter: 0.02
+    mesh.frame_density: 950.0
+    mesh.lead_spacing: 0.5
+    mesh.lead_mass: 1.10       # 11 plomos => 12.10 kg, antes de descontar empuje.
+    mesh.damping_time: 0.0001  # c = damping_time * k, como Kelvin–Voigt del solver.
+    # HIPÓTESIS explícita, no dato del simulador: 1 = atribuir toda la carga y
+    # arrastre nominales a la pinza. Reducir si amarres/otra pinza soportan parte.
+    mesh.load_fraction: 1.0
+    # Otra hipótesis: un camino equivalente por rama, con hilos y ángulos en serie.
+    mesh.parallel_paths: 1.0

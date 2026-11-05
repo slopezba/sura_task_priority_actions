@@ -1,0 +1,8 @@
+/**:
+  ros__parameters:
+    settle_time_sec: 0.5
+    state_max_age_sec: 0.3
+    object_pose_max_age_sec: 1.0
+    control_rate_hz: 20.0
+    tf_timeout_sec: 0.02
+    hold_confirmation_timeout_sec: 0.4

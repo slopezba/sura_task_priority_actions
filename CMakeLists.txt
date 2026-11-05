@@ -1,0 +1,102 @@
+cmake_minimum_required(VERSION 3.8)
+project(sura_task_priority_actions)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  add_compile_options(-Wall -Wextra -Wpedantic)
+endif()
+find_package(ament_cmake REQUIRED)
+find_package(geometry_msgs REQUIRED)
+find_package(Eigen3 REQUIRED)
+find_package(nav_msgs REQUIRED)
+find_package(rcl_interfaces REQUIRED)
+find_package(lifecycle_msgs REQUIRED)
+find_package(rclcpp REQUIRED)
+find_package(rclcpp_action REQUIRED)
+find_package(rclcpp_lifecycle REQUIRED)
+find_package(sensor_msgs REQUIRED)
+find_package(std_msgs REQUIRED)
+find_package(rosidl_default_generators REQUIRED)
+find_package(task_priority_kinematic_control REQUIRED)
+find_package(tf2 REQUIRED)
+find_package(tf2_ros REQUIRED)
+find_package(tf2_geometry_msgs REQUIRED)
+rosidl_generate_interfaces(${PROJECT_NAME}
+  "action/Grasp.action"
+  "action/GripperCommand.action"
+  "action/PullNet.action"
+  "action/NetPullAdmittance.action"
+  "action/EstimateNetWrench.action"
+  DEPENDENCIES geometry_msgs
+)
+rosidl_get_typesupport_target(cpp_typesupport_target ${PROJECT_NAME} "rosidl_typesupport_cpp")
+add_executable(grasp_action_server src/grasp_action_server.cpp)
+target_include_directories(grasp_action_server PRIVATE include)
+ament_target_dependencies(grasp_action_server
+  geometry_msgs lifecycle_msgs rclcpp rclcpp_action rclcpp_lifecycle
+  tf2 tf2_ros tf2_geometry_msgs)
+# Link only controller message support, not the controller/plugin libraries.
+target_link_libraries(grasp_action_server "${cpp_typesupport_target}"
+  task_priority_kinematic_control::task_priority_kinematic_control__rosidl_typesupport_cpp)
+install(TARGETS grasp_action_server DESTINATION lib/${PROJECT_NAME})
+add_executable(gripper_action_server src/gripper_action_server.cpp)
+target_include_directories(gripper_action_server PRIVATE include)
+ament_target_dependencies(gripper_action_server
+  rclcpp rclcpp_action rclcpp_lifecycle sensor_msgs std_msgs)
+target_link_libraries(gripper_action_server "${cpp_typesupport_target}")
+install(TARGETS gripper_action_server DESTINATION lib/${PROJECT_NAME})
+add_executable(pull_net_action_server src/pull_net_action_server.cpp)
+target_include_directories(pull_net_action_server PRIVATE include)
+ament_target_dependencies(pull_net_action_server
+  geometry_msgs nav_msgs rcl_interfaces rclcpp rclcpp_action rclcpp_lifecycle
+  tf2 tf2_ros tf2_geometry_msgs)
+target_link_libraries(pull_net_action_server Eigen3::Eigen "${cpp_typesupport_target}"
+  task_priority_kinematic_control::task_priority_kinematic_control__rosidl_typesupport_cpp)
+install(TARGETS pull_net_action_server DESTINATION lib/${PROJECT_NAME})
+add_executable(net_pull_admittance_action_server src/net_pull_admittance_action_server.cpp)
+target_include_directories(net_pull_admittance_action_server PRIVATE include)
+ament_target_dependencies(net_pull_admittance_action_server
+  geometry_msgs nav_msgs rcl_interfaces rclcpp rclcpp_action rclcpp_lifecycle
+  tf2 tf2_ros tf2_geometry_msgs)
+target_link_libraries(net_pull_admittance_action_server Eigen3::Eigen "${cpp_typesupport_target}"
+  task_priority_kinematic_control::task_priority_kinematic_control__rosidl_typesupport_cpp)
+install(TARGETS net_pull_admittance_action_server DESTINATION lib/${PROJECT_NAME})
+add_executable(estimate_net_wrench_action_server src/estimate_net_wrench_action_server.cpp)
+target_include_directories(estimate_net_wrench_action_server PRIVATE include)
+ament_target_dependencies(estimate_net_wrench_action_server
+  geometry_msgs rclcpp rclcpp_action rclcpp_lifecycle tf2 tf2_ros)
+target_link_libraries(estimate_net_wrench_action_server Eigen3::Eigen "${cpp_typesupport_target}")
+install(TARGETS estimate_net_wrench_action_server DESTINATION lib/${PROJECT_NAME})
+install(DIRECTORY launch config DESTINATION share/${PROJECT_NAME})
+install(FILES README.md LICENSE DESTINATION share/${PROJECT_NAME})
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  find_package(launch_testing_ament_cmake REQUIRED)
+  ament_add_gtest(test_grasp_logic test/test_grasp_logic.cpp)
+  if(TARGET test_grasp_logic)
+    target_include_directories(test_grasp_logic PRIVATE include)
+    ament_target_dependencies(test_grasp_logic geometry_msgs)
+  endif()
+  add_launch_test(test/test_grasp_server.launch.py TIMEOUT 120)
+  add_launch_test(test/test_gripper_server.launch.py TIMEOUT 120)
+  ament_add_gtest(test_pull_net_logic test/test_pull_net_logic.cpp)
+  if(TARGET test_pull_net_logic)
+    target_include_directories(test_pull_net_logic PRIVATE include)
+    target_link_libraries(test_pull_net_logic Eigen3::Eigen)
+  endif()
+  add_launch_test(test/test_pull_net_server.launch.py TIMEOUT 150)
+  ament_add_gtest(test_net_pull_admittance_logic test/test_net_pull_admittance_logic.cpp)
+  if(TARGET test_net_pull_admittance_logic)
+    target_include_directories(test_net_pull_admittance_logic PRIVATE include)
+    target_link_libraries(test_net_pull_admittance_logic Eigen3::Eigen)
+  endif()
+  add_launch_test(test/test_net_pull_admittance_server.launch.py TIMEOUT 150)
+  ament_add_gtest(test_net_wrench_model test/test_net_wrench_model.cpp)
+  if(TARGET test_net_wrench_model)
+    target_include_directories(test_net_wrench_model PRIVATE include)
+    target_link_libraries(test_net_wrench_model Eigen3::Eigen)
+  endif()
+  add_launch_test(test/test_estimate_net_wrench_server.launch.py TIMEOUT 90)
+endif()
+ament_export_dependencies(rosidl_default_runtime)
+ament_package()

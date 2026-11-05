@@ -1,0 +1,26 @@
+# Base displacement in metres, expressed in body axes at action acceptance.
+geometry_msgs/Vector3 displacement
+# External wrench ON the robot, at the origin and in the axes of header.frame_id.
+# Empty selects the server's force_topic (right wrist sensor by default).
+string force_topic
+float64 duration_sec
+# Total monotonic deadline, including preparation and HOLDING; > duration_sec.
+float64 timeout_sec
+---
+bool success
+string reason                       # CANCELED, TIMEOUT, DATA_LOSS, OVERLOAD, ...
+string message
+bool hold_confirmed
+bool parameters_restored
+# Compatibility field: true because PullNet never modifies controller parameters.
+bool movement_completed
+geometry_msgs/Vector3 displacement
+float64 final_position_error
+---
+string phase                        # PREPARING, PULLING, HOLDING, STOPPING
+bool movement_completed
+geometry_msgs/Vector3 displacement
+geometry_msgs/Vector3 destination_error
+geometry_msgs/WrenchStamped wrench  # Filtered external wrench, before compensation gains.
+geometry_msgs/TwistStamped feedforward
+float64 remaining_sec

@@ -1,0 +1,18 @@
+/**:
+  ros__parameters:
+    controller_node: /test_admittance/fake_controller
+    force_topic: /test_admittance/wrench
+    admittance_gains: [0.02, 0.02, 0.02, 0.02]
+    compensation_gains: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    effort_tolerances: [0.1, 0.1, 0.1, 0.01]
+    force_limit: 20.0
+    torque_limit: 5.0
+    preparation_timeout_sec: 1.0
+    stop_timeout_sec: 0.8
+    state_max_age_sec: 0.3
+    wrench_max_age_sec: 0.3
+    settle_time_sec: 0.1
+    filter_time_constant_sec: 0.02
+    max_reference_lead: 0.05
+    max_linear_speed: 0.05
+    max_linear_acceleration: 0.1

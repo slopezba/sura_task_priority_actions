@@ -1,0 +1,47 @@
+/**:
+  ros__parameters:
+    world_frame: world_ned
+    # Empty names derive from robot_namespace (cirtesub by default).
+    base_frame: ""
+    controller_node: ""
+    base_task_id: base_pose
+    target_topic: ""
+    feedforward_topic: ""
+    state_topic: ""
+    path_topic: ""
+    # Empty derives /<robot_namespace>/sensors/alpha_right/wrench/sensed.
+    # A nonempty force_topic in the action goal overrides this parameter.
+    force_topic: ""
+    # Zero gains disable compensation; the base still follows its target.
+    # Positive force/torque limits remain required for overload detection.
+    # Gains: [vx/Fx, vy/Fy, vz/Fz, wx/Tx, wy/Ty, wz/Tz] in wrench-frame axes.
+    # With nonzero gains, configure tasks.base_pose.auto_update_target_pose=false
+    # in the CONTROLLER startup YAML before activation. PullNet never writes it.
+    compensation_gains: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    force_limit: 30.0       # N, norm of raw force before filtering
+    torque_limit: 30.0      # N m, norm of raw moment at the wrench frame origin
+    force_sign: 1.0        # +1: external wrench ON robot; -1: opposite convention
+    filter_time_constant_sec: 0.1
+    jacobian_damping: 0.05
+    angular_length_scale: 0.2
+    control_rate_hz: 20.0
+    state_max_age_sec: 0.5
+    wrench_max_age_sec: 0.5
+    tf_timeout_sec: 0.05
+    # Use a recent relative wrist TF when exact sample-time TF has not arrived.
+    tf_max_age_sec: 0.1
+    preparation_timeout_sec: 3.0
+    stop_timeout_sec: 2.0
+    # Initial commissioning bounds; adapt to the robot and estimator.
+    max_linear_speed: 0.02
+    max_angular_speed: 0.05
+    max_linear_acceleration: 0.02
+    max_angular_acceleration: 0.05
+    max_reference_lead: 0.05
+    max_displacement: 1.0
+    position_tolerance: 0.01
+    yaw_tolerance: 0.05
+    settle_time_sec: 0.5
+    hold_position_tolerance: 0.00001
+    hold_orientation_tolerance: 0.00001
+    path_samples: 101

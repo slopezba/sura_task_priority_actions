@@ -1,0 +1,7 @@
+/**:
+  ros__parameters:
+    force_model: physics
+    mesh.enabled: false
+    # Deliberately nonzero submerged weight: the action must remove the baseline.
+    effective_mass: 2.0
+    displaced_volume: 0.001

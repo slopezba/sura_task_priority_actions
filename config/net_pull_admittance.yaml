@@ -1,0 +1,43 @@
+/**:
+  ros__parameters:
+    world_frame: world_ned
+    base_frame: ""
+    controller_node: ""
+    base_task_id: base_pose
+    target_topic: ""
+    feedforward_topic: ""
+    state_topic: ""
+    path_topic: ""
+    force_topic: ""  # /<robot_namespace>/sensors/alpha_right/wrench/sensed
+    # World XYZ and yaw: [m/(N*s), m/(N*s), m/(N*s), rad/(Nm*s)].
+    # Zero is allowed. Configure gains to obtain force-driven motion.
+    admittance_gains: [0.0, 0.0, 0.0, 0.0]
+    # Extra feedforward, in wrist axes, as in PullNet. Keep zero initially.
+    # Nonzero values require auto_update_target_pose=false in controller startup YAML.
+    compensation_gains: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    effort_tolerances: [0.5, 0.5, 0.5, 0.05]  # World Fx/Fy/Fz [N], base yaw moment [Nm].
+    force_sign: 1.0
+    force_limit: 30.0
+    torque_limit: 30.0
+    control_rate_hz: 20.0
+    state_max_age_sec: 0.5
+    wrench_max_age_sec: 0.5
+    tf_timeout_sec: 0.05
+    tf_max_age_sec: 0.1
+    preparation_timeout_sec: 3.0
+    stop_timeout_sec: 2.0
+    filter_time_constant_sec: 0.1
+    jacobian_damping: 0.05
+    angular_length_scale: 0.2
+    # Separate bounds for reference velocity and compensation feedforward.
+    max_linear_speed: 0.02
+    max_angular_speed: 0.05
+    max_linear_acceleration: 0.02
+    max_angular_acceleration: 0.05
+    max_reference_lead: 0.05
+    max_angular_reference_lead: 0.1
+    max_displacement: 1.0  # Ceiling for each goal's max_displacement.
+    settle_time_sec: 0.5
+    hold_position_tolerance: 0.00001
+    hold_orientation_tolerance: 0.00001
+    path_publish_rate_hz: 2.0

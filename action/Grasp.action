@@ -1,0 +1,19 @@
+# Follow this PoseStamped topic; no gripper actuation or trajectory planning.
+string object_pose_topic
+string arm
+float64 position_threshold
+float64 orientation_threshold
+float64 timeout_sec
+---
+bool success
+string message
+# NaN when no valid comparison was available.
+float64 final_position_error
+float64 final_orientation_error
+---
+string phase
+geometry_msgs/PoseStamped target_pose
+geometry_msgs/PoseStamped measured_pose
+float64 position_error
+float64 orientation_error
+float64 elapsed_sec
