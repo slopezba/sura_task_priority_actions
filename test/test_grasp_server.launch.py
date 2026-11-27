@@ -45,10 +45,10 @@ class Harness:
     def __init__(self):
         self.node = rclpy.create_node('grasp_fake_controller')
         self.states = [self.node.create_publisher(
-            TaskState, f'{ROOT}/controller/task_priority/tasks/{side}_pose/state', 10)
+            TaskState, f'{ROOT}/alpha/controller/task_priority/tasks/{side}_pose/state', 10)
             for side in ('left', 'right')]
         self.subs = [self.node.create_subscription(
-            PoseStamped, f'{ROOT}/controller/task_priority/tasks/{side}_pose/target',
+            PoseStamped, f'{ROOT}/alpha/controller/task_priority/tasks/{side}_pose/target',
             lambda msg, i=i: self.target(i, msg), 10) for i, side in enumerate(('left', 'right'))]
         self.object = self.node.create_publisher(PoseStamped, f'{ROOT}/object_pose', 10)
         self.client = ActionClient(self.node, Grasp, f'{ROOT}/manipulation/grasp')

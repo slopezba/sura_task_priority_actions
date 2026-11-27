@@ -165,7 +165,7 @@ private:
         world_frame_.front() == '/' || base_frame_.front() == '/')
       {throw std::invalid_argument("Invalid world/base frame or base task ID");}
       parameter_name_ = "tasks." + task_id_ + ".auto_update_target_pose";
-      const auto task_root = root + "/controller/task_priority/tasks/" + task_id_;
+      const auto task_root = root + "/alpha/controller/task_priority/tasks/" + task_id_;
       const auto target = endpoint("target_topic", task_root + "/target");
       const auto feedforward = endpoint("feedforward_topic", task_root + "/feedforward");
       const auto state = endpoint("state_topic", task_root + "/state");

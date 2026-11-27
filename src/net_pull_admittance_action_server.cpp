@@ -15,6 +15,7 @@
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp/expand_topic_or_service_name.hpp>
 #include <rclcpp/parameter_client.hpp>
+#include <rcl_interfaces/msg/set_parameters_result.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
 #include <rclcpp_lifecycle/lifecycle_node.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
@@ -48,11 +49,12 @@ public:
   NetPullAdmittanceServer() : LifecycleNode("net_pull_admittance_action_server")
   {
     for (const auto & name : {"robot_namespace", "action_name", "controller_node", "base_frame",
-      "target_topic", "feedforward_topic", "state_topic", "path_topic", "force_topic"})
+      "target_topic", "feedforward_topic", "stabilize_feedforward_topic", "state_topic", "path_topic", "force_topic"})
     {declare_parameter<std::string>(name, std::string(name) == "robot_namespace" ? "cirtesub" : "");}
     declare_parameter<std::string>("world_frame", "world_ned");
     declare_parameter<std::string>("base_task_id", "base_pose");
     declare_parameter<std::vector<double>>("compensation_gains", std::vector<double>(6, 0.0));
+    declare_parameter<std::vector<bool>>("freeze_target_axes", {false, false, false, false});
     declare_parameter("force_sign", 1.0);
     declare_parameter("force_limit", 0.0);
     declare_parameter("torque_limit", 0.0);
@@ -63,6 +65,8 @@ public:
     declare_parameter("tf_max_age_sec", 0.1);
     declare_parameter("preparation_timeout_sec", 3.0);
     declare_parameter("stop_timeout_sec", 2.0);
+    declare_parameter("parameter_restore_timeout_sec", 5.0);
+    declare_parameter("parameter_retry_interval_sec", 0.1);
     declare_parameter("filter_time_constant_sec", 0.1);
     declare_parameter("jacobian_damping", 0.05);
     declare_parameter("angular_length_scale", 0.2);
@@ -73,21 +77,23 @@ public:
     declare_parameter("max_reference_lead", 0.05);
     declare_parameter("max_displacement", 1.0);
     declare_parameter("settle_time_sec", 0.5);
+    declare_parameter("success_on_force_reached", false);
+    declare_parameter<std::vector<double>>("wrench_tolerances", {2.0, 2.0, 2.0, 0.05, 0.05, 0.05});
     declare_parameter("hold_position_tolerance", 1e-5);
     declare_parameter("hold_orientation_tolerance", 1e-5);
-    declare_parameter<std::vector<double>>("admittance_gains", std::vector<double>(4, 0.0));
+    declare_parameter<std::vector<double>>("admittance_gains", std::vector<double>(6, 0.0));
     declare_parameter<std::vector<double>>("effort_tolerances", {0.5, 0.5, 0.5, 0.05});
     declare_parameter("max_angular_reference_lead", 0.1);
     declare_parameter("path_publish_rate_hz", 2.0);
   }
 
 private:
-  enum class Preparation {Idle, Reading, Ready};
+  enum class Preparation {Idle, Reading, Disabling, Ready};
   struct Run
   {
     std::shared_ptr<AdmittanceHandle> handle;
     Steady::time_point started, last_tick, stop_started;
-    std::optional<Steady::time_point> settled_since;
+    std::optional<Steady::time_point> settled_since, restore_started;
     Eigen::Vector3d initial{Eigen::Vector3d::Zero()};
     Eigen::Quaterniond rotation{Eigen::Quaterniond::Identity()};
     PoseStamped target;
@@ -105,7 +111,7 @@ private:
     Vector6 filtered{Vector6::Zero()};
     Steady::time_point wrench_received;
     int64_t last_wrench_stamp{0};
-    Eigen::Vector4d velocity{Eigen::Vector4d::Zero()};
+    Vector6 velocity{Vector6::Zero()};
     // Transform from wrench origin/axes to body, sampled at the wrench stamp.
     Eigen::Vector3d wrist_position_body{Eigen::Vector3d::Zero()};
     Eigen::Matrix3d body_from_wrist{Eigen::Matrix3d::Identity()};
@@ -216,7 +222,9 @@ private:
 
   CallbackReturn on_configure(const rclcpp_lifecycle::State &) override
   {
-    if (run_ || preparation_ != Preparation::Idle) {return CallbackReturn::FAILURE;}
+    if (run_ || preparation_ != Preparation::Idle || restore_required_ || write_future_.valid()) {
+      return CallbackReturn::FAILURE;
+    }
     try {
       auto robot = get_parameter("robot_namespace").as_string();
       while (!robot.empty() && robot.front() == '/') {robot.erase(0, 1);}
@@ -230,9 +238,11 @@ private:
         world_frame_.front() == '/' || base_frame_.front() == '/')
       {throw std::invalid_argument("Invalid world/base frame or base task ID");}
       parameter_name_ = "tasks." + task_id_ + ".auto_update_target_pose";
-      const auto task_root = root + "/controller/task_priority/tasks/" + task_id_;
+      const auto task_root = root + "/alpha/controller/task_priority/tasks/" + task_id_;
       const auto target = endpoint("target_topic", task_root + "/target");
       const auto feedforward = endpoint("feedforward_topic", task_root + "/feedforward");
+      const auto stabilize_feedforward = endpoint("stabilize_feedforward_topic",
+        root + "/alpha/controller/task_priority/tasks/stabilize/feedforward");
       const auto state = endpoint("state_topic", task_root + "/state");
       action_name_ = endpoint("action_name", root + "/manipulation/net_pull_admittance");
       path_name_ = endpoint("path_topic", action_name_ + "/path");
@@ -240,12 +250,20 @@ private:
       if (target == feedforward || target == state || feedforward == state || path_name_ == target ||
         path_name_ == state || path_name_ == feedforward)
       {throw std::invalid_argument("Command, state and path topics must be distinct");}
-      command_topics_ = {target, feedforward, state, path_name_};
+      if (stabilize_feedforward == target || stabilize_feedforward == feedforward ||
+        stabilize_feedforward == state || stabilize_feedforward == path_name_) {
+        throw std::invalid_argument("Stabilize feedforward topic must be distinct");
+      }
+      command_topics_ = {target, feedforward, stabilize_feedforward, state, path_name_};
+      freeze_target_axes_ = get_parameter("freeze_target_axes").as_bool_array();
+      if (freeze_target_axes_.size() != 4) {
+        throw std::invalid_argument("freeze_target_axes needs four booleans: world x, y, z, yaw");
+      }
       auto values = get_parameter("compensation_gains").as_double_array();
-      if (values.size() != 6) {throw std::invalid_argument("compensation_gains needs six values");}
+      if (values.size() != 6) {throw std::invalid_argument("compensation_gains needs six values: body x, y, z, roll, pitch, yaw");}
       for (size_t i = 0; i < values.size(); ++i) {
-        if (!std::isfinite(values[i]) || values[i] < 0.0) {
-          throw std::invalid_argument("Compensation gains must be finite and nonnegative");
+        if (!std::isfinite(values[i])) {
+          throw std::invalid_argument("Compensation gains must be finite");
         }
         gains_(static_cast<Eigen::Index>(i)) = values[i];
       }
@@ -256,6 +274,8 @@ private:
       tf_timeout_ = number("tf_timeout_sec");
       tf_max_age_ = number("tf_max_age_sec");
       prepare_timeout_ = number("preparation_timeout_sec"); stop_timeout_ = number("stop_timeout_sec");
+      restore_timeout_ = number("parameter_restore_timeout_sec");
+      parameter_retry_interval_ = number("parameter_retry_interval_sec");
       filter_tau_ = number("filter_time_constant_sec", true);
       damping_ = number("jacobian_damping"); angular_length_ = number("angular_length_scale");
       linear_speed_ = number("max_linear_speed"); angular_speed_ = number("max_angular_speed");
@@ -265,14 +285,25 @@ private:
       path_period_ = 1.0 / number("path_publish_rate_hz");
       const auto admittance = get_parameter("admittance_gains").as_double_array();
       const auto tolerances = get_parameter("effort_tolerances").as_double_array();
-      if (admittance.size() != 4 || tolerances.size() != 4) {
-        throw std::invalid_argument("admittance_gains and effort_tolerances need four values");
+      const auto wrench_tolerances = get_parameter("wrench_tolerances").as_double_array();
+      success_on_force_reached_ = get_parameter("success_on_force_reached").as_bool();
+      if (wrench_tolerances.size() != 6) {throw std::invalid_argument("wrench_tolerances needs six values");}
+      for (size_t i = 0; i < 6; ++i) {
+        if (!positive_finite(wrench_tolerances[i])) {throw std::invalid_argument("Invalid wrench tolerance");}
+        wrench_tolerances_(i) = wrench_tolerances[i];
+      }
+      if (admittance.size() != 6 || tolerances.size() != 4) {
+        throw std::invalid_argument("admittance_gains needs six values and effort_tolerances needs four");
+      }
+      for (size_t i = 0; i < 6; ++i) {
+        if (!std::isfinite(admittance[i]) || admittance[i] < 0.0) {
+          throw std::invalid_argument("Invalid admittance gain");
+        }
+        admittance_gains_(i) = admittance[i];
       }
       for (size_t i = 0; i < 4; ++i) {
-        if (!std::isfinite(admittance[i]) || admittance[i] < 0.0 || !positive_finite(tolerances[i])) {
-          throw std::invalid_argument("Invalid admittance gain or effort tolerance");
-        }
-        admittance_gains_(i) = admittance[i]; effort_tolerances_(i) = tolerances[i];
+        if (!positive_finite(tolerances[i])) {throw std::invalid_argument("Invalid effort tolerance");}
+        effort_tolerances_(i) = tolerances[i];
       }
       settle_time_ = number("settle_time_sec"); hold_position_ = number("hold_position_tolerance");
       hold_orientation_ = number("hold_orientation_tolerance");
@@ -280,7 +311,10 @@ private:
       if (rate > 1000.0) {throw std::invalid_argument("Invalid control rate");}
       targets_ = create_publisher<PoseStamped>(target, rclcpp::QoS(1).reliable());
       velocities_ = create_publisher<TwistStamped>(feedforward, rclcpp::QoS(1).reliable());
+      stabilize_velocities_ = create_publisher<TwistStamped>(stabilize_feedforward, rclcpp::QoS(1).reliable());
       paths_ = create_publisher<nav_msgs::msg::Path>(path_name_, rclcpp::QoS(1).reliable().transient_local());
+      compensation_pub_ = create_publisher<TwistStamped>(
+        action_name_ + "/compensation", rclcpp::QoS(1).reliable());
       states_ = create_subscription<TaskState>(state, rclcpp::QoS(10).reliable(),
         [this](TaskState::SharedPtr msg) {
           if (msg->id != task_id_) {return;}
@@ -311,7 +345,7 @@ private:
           }
         });
       RCLCPP_INFO(get_logger(),
-        "Configured %s; reference path: %s; read-only controller parameters; fixed-wrist TF",
+        "Configured %s; reference path: %s; automatic pose-option disable/restore; fixed-wrist TF",
         action_name_.c_str(), path_name_.c_str());
       if (force_limit_ == 0.0 || torque_limit_ == 0.0) {
         RCLCPP_WARN(get_logger(), "Configure positive force_limit and torque_limit before sending goals");
@@ -324,15 +358,21 @@ private:
   }
   CallbackReturn on_activate(const rclcpp_lifecycle::State &) override
   {
-    if (run_ || preparation_ != Preparation::Idle) {return CallbackReturn::FAILURE;}
-    targets_->on_activate(); velocities_->on_activate(); paths_->on_activate(); active_ = true;
+    if (run_ || preparation_ != Preparation::Idle || restore_required_ || write_future_.valid()) {
+      return CallbackReturn::FAILURE;
+    }
+    targets_->on_activate(); velocities_->on_activate(); stabilize_velocities_->on_activate(); paths_->on_activate();
+    compensation_pub_->on_activate();
+    active_ = true;
     return CallbackReturn::SUCCESS;
   }
   void deactivate_publishers()
   {
     if (targets_) {targets_->on_deactivate();}
     if (velocities_) {velocities_->on_deactivate();}
+    if (stabilize_velocities_) {stabilize_velocities_->on_deactivate();}
     if (paths_) {paths_->on_deactivate();}
+    if (compensation_pub_) {compensation_pub_->on_deactivate();}
   }
   CallbackReturn on_deactivate(const rclcpp_lifecycle::State &) override
   {
@@ -344,8 +384,8 @@ private:
   }
   CallbackReturn on_cleanup(const rclcpp_lifecycle::State &) override
   {
-    if (run_ || preparation_ != Preparation::Idle) {
-      RCLCPP_WARN(get_logger(), "Stop still pending; retry cleanup after completion");
+    if (run_ || preparation_ != Preparation::Idle || restore_required_ || write_future_.valid()) {
+      RCLCPP_WARN(get_logger(), "Stop or parameter restoration still pending; retry cleanup after completion");
       return CallbackReturn::FAILURE;
     }
     release(); return CallbackReturn::SUCCESS;
@@ -367,8 +407,11 @@ private:
   void release()
   {
     timer_.reset(); server_.reset(); wrench_sub_.reset(); states_.reset(); state_.reset();
-    params_.reset(); tf_listener_.reset(); tf_buffer_.reset();
-    targets_.reset(); velocities_.reset(); paths_.reset(); active_ = reserved_ = false;
+    params_.reset(); read_future_ = {}; write_future_ = {};
+    preparation_ = Preparation::Idle; restore_required_ = false;
+    tf_listener_.reset(); tf_buffer_.reset();
+    targets_.reset(); velocities_.reset(); stabilize_velocities_.reset(); paths_.reset(); compensation_pub_.reset();
+    active_ = reserved_ = false;
   }
   bool measured(PoseStamped & p) const
   {
@@ -384,7 +427,9 @@ private:
     const Vector6 desired = wrench_vector(g.target_wrench.wrench);
     std::string reason;
     if (!active_) {reason = "Lifecycle server inactive";}
-    else if (run_ || reserved_ || preparation_ != Preparation::Idle) {reason = "Another NetPullAdmittance goal is active";}
+    else if (run_ || reserved_) {reason = "Another NetPullAdmittance goal is active";}
+    else if (restore_required_ || write_future_.valid()) {reason = "Controller parameter restoration is pending";}
+    else if (preparation_ != Preparation::Idle) {reason = "Controller preparation is pending";}
     else if (!desired.allFinite() || !std::isfinite(desired.norm()) ||
       g.target_wrench.header.frame_id.empty() || g.target_wrench.header.frame_id.front() == '/' ||
       !positive_finite(g.max_displacement) || g.max_displacement > max_displacement_ ||
@@ -395,6 +440,9 @@ private:
     } else if (!measured(pose)) {reason = "No fresh active base task state";}
     else if (targets_->get_subscription_count() == 0 || velocities_->get_subscription_count() == 0) {
       reason = "Base target or feedforward has no subscriber";
+    } else if ((gains_(3) != 0.0 || gains_(4) != 0.0) &&
+      stabilize_velocities_->get_subscription_count() == 0) {
+      reason = "Stabilize feedforward has no subscriber";
     } else {
       try {
         const auto topic = g.force_topic.empty() ? force_topic_ : resolve(g.force_topic);
@@ -415,6 +463,7 @@ private:
     run_ = std::make_unique<Run>(); run_->handle = h;
     run_->started = run_->last_tick = accepted_at_;
     parameter_error_.clear(); preparation_ = Preparation::Idle; read_future_ = {};
+    restore_required_ = true; parameter_write_error_.clear(); next_parameter_write_ = Steady::now();
     run_->initial = position(accepted_pose_.pose); run_->rotation = rotation(accepted_pose_.pose);
     PoseStamped p;
     if (!measured(p)) {begin_stop("DATA_LOSS", "Base state lost before execution"); return;}
@@ -520,11 +569,60 @@ private:
     }
   }
 
-  // Read-only preparation: never invoke set_parameters on an active controller.
-  // Parameter callbacks and the update loop have opposite mutex acquisition
-  // orders in the current controller; a write can deadlock the control manager.
+  // Keep at most one write in flight. In particular, a pending false write
+  // must complete before sending true, even after cancellation or timeout.
+  // Never wait/spin in a callback: the controller may reject a busy update.
+  void request_pose_option(bool automatic)
+  {
+    if (write_future_.valid() || Steady::now() < next_parameter_write_) {return;}
+    next_parameter_write_ = Steady::now() + std::chrono::duration_cast<Steady::duration>(
+      std::chrono::duration<double>(parameter_retry_interval_));
+    if (!params_->service_is_ready()) {
+      parameter_write_error_ = "Controller parameter service unavailable";
+      return;
+    }
+    try {
+      write_future_ = params_->set_parameters({rclcpp::Parameter(parameter_name_, automatic)});
+      parameter_write_value_ = automatic;
+    } catch (const std::exception & e) {
+      parameter_write_error_ = e.what();
+      if (!automatic) {parameter_error_ = e.what();}
+    }
+  }
   void poll_parameters()
   {
+    if (ready(write_future_)) {
+      const bool automatic = parameter_write_value_;
+      bool successful = false;
+      std::string reason;
+      try {
+        const auto result = write_future_.get();
+        successful = result.size() == 1 && result.front().successful;
+        if (!successful) {
+          reason = result.size() == 1 ? result.front().reason : "Invalid parameter write response";
+        }
+      } catch (const std::exception & e) {reason = e.what();}
+      write_future_ = {};
+      if (successful) {
+        parameter_write_error_.clear();
+        if (automatic) {
+          restore_required_ = false;
+          RCLCPP_INFO(get_logger(), "%s restored to true", parameter_name_.c_str());
+        } else if (run_ && !run_->stopping) {
+          preparation_ = Preparation::Ready;
+          RCLCPP_INFO(get_logger(), "%s disabled for NetPullAdmittance", parameter_name_.c_str());
+        }
+      } else {
+        parameter_write_error_ = reason;
+        const bool busy = reason == "Task priority is busy; retry the parameter update";
+        if (!automatic && run_ && !run_->stopping && !busy) {
+          parameter_error_ = "Cannot disable " + parameter_name_ + ": " + reason;
+          preparation_ = Preparation::Idle;
+        }
+      }
+      next_parameter_write_ = Steady::now() + std::chrono::duration_cast<Steady::duration>(
+        std::chrono::duration<double>(parameter_retry_interval_));
+    }
     if (preparation_ != Preparation::Reading || !ready(read_future_)) {return;}
     try {
       const auto result = read_future_.get(); read_future_ = {};
@@ -541,23 +639,26 @@ private:
           throw std::runtime_error("Controller lacks one of base XYZ/yaw DOFs");
         }
       }
-      if (result[0].as_bool() && !gains_.isZero(0.0)) {
-        throw std::runtime_error("Nonzero compensation requires " + parameter_name_ +
-          "=false in controller startup configuration before activation; "
-          "NetPullAdmittance does not change controller parameters");
-      }
-      preparation_ = Preparation::Ready;
+      preparation_ = Preparation::Disabling;
     } catch (const std::exception & e) {
       preparation_ = Preparation::Idle;
       parameter_error_ = e.what();
       RCLCPP_ERROR(get_logger(), "Controller configuration check: %s", e.what());
     }
   }
-  void publish_velocity(const Eigen::Vector4d & v)
+  void publish_velocity(const Vector6 & v)
   {
     TwistStamped msg; msg.header.frame_id = world_frame_; msg.header.stamp = now();
-    msg.twist.linear = vector_message(v.head<3>()); msg.twist.angular.z = v(3);
-    velocities_->publish(msg);
+    msg.twist.linear = vector_message(v.head<3>());
+    msg.twist.angular = vector_message(v.tail<3>());
+    compensation_pub_->publish(msg);
+    TwistStamped base_msg = msg;
+    base_msg.twist.angular.x = 0.0; base_msg.twist.angular.y = 0.0;
+    velocities_->publish(base_msg);
+    TwistStamped tilt_msg = msg;
+    tilt_msg.twist.linear = geometry_msgs::msg::Vector3{};
+    tilt_msg.twist.angular.z = 0.0;
+    stabilize_velocities_->publish(tilt_msg);
   }
   void begin_stop(const std::string & reason, const std::string & detail)
   {
@@ -565,10 +666,10 @@ private:
     run_->stopping = true; run_->reason = reason; run_->detail = detail;
     run_->stop_started = Steady::now(); run_->velocity.setZero();
     run_->reference_velocity.setZero(); wrench_sub_.reset();
-    // Abandon any read-only request. A late read response cannot mutate the
-    // controller or interfere with references from a subsequent goal.
+    // Reads may be abandoned, but keep any pending false write until its
+    // response arrives, then serialize the restoring true write after it.
     read_future_ = {}; preparation_ = Preparation::Idle;
-    publish_velocity(Eigen::Vector4d::Zero());
+    publish_velocity(Vector6::Zero());
     PoseStamped hold;
     if (measured(hold) && targets_->get_subscription_count() > 0) {
       hold.header.stamp = now(); run_->hold = hold; run_->stop_sequence = state_sequence_;
@@ -594,36 +695,48 @@ private:
   }
   void finish_stop()
   {
-    publish_velocity(Eigen::Vector4d::Zero());
+    publish_velocity(Vector6::Zero());
     auto result = std::make_shared<Admittance::Result>();
-    result->success = false; result->reason = run_->reason;
+    result->success = run_->reason == "FORCE_REACHED" && run_->hold_confirmed &&
+      !restore_required_ && !run_->handle->is_canceling();
+    result->reason = restore_required_ ? "PARAMETER_RESTORE_ERROR" : run_->reason;
     result->hold_confirmed = run_->hold_confirmed;
     result->force_reached = run_->force_reached;
     for (size_t i = 0; i < 4; ++i) {result->controlled_error[i] = run_->error(i);}
     result->message = run_->detail + (result->hold_confirmed ?
       "; zero feedforward and hold target confirmed" : "; hold/zero feedforward NOT confirmed") +
-      "; controller parameters unchanged";
+      (restore_required_ ? "; auto_update_target_pose=true NOT confirmed; restoration continues: " +
+      (parameter_write_error_.empty() ? std::string("parameter response pending") : parameter_write_error_) :
+      "; auto_update_target_pose restored to true");
+    if (restore_required_) {RCLCPP_ERROR(get_logger(), "%s", result->message.c_str());}
     if (state_ && state_->has_frame_pose) {
       result->displacement = vector_message(run_->rotation.conjugate() *
         (position(state_->frame_pose) - run_->initial));
     }
     publish_path(true);
     if (run_->handle->is_canceling()) {
-      result->reason = "CANCELED"; run_->handle->canceled(result);
-    } else {run_->handle->abort(result);}
+      if (!restore_required_) {result->reason = "CANCELED";}
+      run_->handle->canceled(result);
+    } else if (result->success) {run_->handle->succeed(result);}
+    else {run_->handle->abort(result);}
     run_.reset(); reserved_ = false;
     if (!active_) {deactivate_publishers();}
   }
   void tick()
   {
     poll_parameters();
-    if (!run_) {return;}
+    if (!run_) {
+      // A bounded action result must not release ownership of an unresolved
+      // write. Keep restoring in the background and reject new goals meanwhile.
+      if (restore_required_) {request_pose_option(true);}
+      return;
+    }
     const auto time = Steady::now();
     const double duration = elapsed(run_->started, time);
     const double dt = std::clamp(elapsed(run_->last_tick, time), 0.0, 0.1);
     run_->last_tick = time;
     if (run_->stopping) {
-      publish_velocity(Eigen::Vector4d::Zero());
+      publish_velocity(Vector6::Zero());
       if (!run_->hold) {
         PoseStamped hold;
         if (measured(hold) && targets_->get_subscription_count() > 0) {
@@ -632,9 +745,14 @@ private:
         }
       }
       run_->hold_confirmed = run_->hold_confirmed || hold_reflected();
-      if (run_->hold_confirmed ||
-        elapsed(run_->stop_started, time) >= stop_timeout_) {finish_stop();}
-      else {feedback(duration);}
+      if (run_->hold_confirmed || elapsed(run_->stop_started, time) >= stop_timeout_) {
+        if (!run_->restore_started) {run_->restore_started = time;}
+        if (restore_required_) {request_pose_option(true);}
+        if (!restore_required_ || elapsed(*run_->restore_started, time) >= restore_timeout_) {
+          finish_stop(); return;
+        }
+      }
+      feedback(duration);
       return;
     }
     if (run_->handle->is_canceling()) {begin_stop("CANCELED", "NetPullAdmittance canceled"); return;}
@@ -647,6 +765,10 @@ private:
     if (!parameter_error_.empty()) {begin_stop("PARAMETER_ERROR", parameter_error_); return;}
     if (targets_->get_subscription_count() == 0 || velocities_->get_subscription_count() == 0) {
       begin_stop("DATA_LOSS", "Base command subscriber lost"); return;
+    }
+    if ((gains_(3) != 0.0 || gains_(4) != 0.0) &&
+      stabilize_velocities_->get_subscription_count() == 0) {
+      begin_stop("DATA_LOSS", "Stabilize feedforward subscriber lost"); return;
     }
     if ((position(base.pose) - run_->initial).norm() >= run_->handle->get_goal()->max_displacement) {
       begin_stop("MOTION_LIMIT", "Maximum measured base displacement reached"); return;
@@ -662,6 +784,7 @@ private:
           "tasks." + task_id_ + ".activation"});
         preparation_ = Preparation::Reading;
       }
+      if (preparation_ == Preparation::Disabling) {request_pose_option(false);}
       if (preparation_ != Preparation::Ready || !run_->wrench || !run_->relative_tf_ready ||
         !capture_target_frame()) {feedback(duration); return;}
       run_->moving = true;
@@ -680,40 +803,70 @@ private:
     run_->error_wrist = sign_ * run_->filtered - run_->desired_wrist;
     const auto jacobian = pull_net::wrist_jacobian(current_rotation * run_->wrist_position_body,
       current_rotation.toRotationMatrix() * run_->body_from_wrist);
-    run_->error = net_pull_admittance::controlled_error(jacobian,
-      sign_ * run_->filtered, run_->desired_wrist);
-    const Eigen::Vector4d desired_reference_velocity = admittance_gains_.cwiseProduct(run_->error);
+    const Vector6 enabled_error = net_pull_admittance::enabled_wrench_error(
+      run_->error_wrist, admittance_gains_);
+    run_->error = jacobian.transpose() * enabled_error;
+    Eigen::Vector4d desired_reference_velocity =
+      net_pull_admittance::reference_velocity(jacobian, run_->error_wrist, admittance_gains_);
     if (!run_->desired_wrist.allFinite() || !run_->error.allFinite() ||
       !desired_reference_velocity.allFinite()) {
       begin_stop("NUMERICAL_ERROR", "Nonfinite force error or reference velocity"); return;
     }
+    for (Eigen::Index axis = 0; axis < 4; ++axis) {
+      if (freeze_target_axes_[static_cast<size_t>(axis)]) {desired_reference_velocity(axis) = 0.0;}
+    }
     run_->reference_velocity = pull_net::limit_velocity(desired_reference_velocity,
       run_->reference_velocity, dt, linear_speed_, angular_speed_, linear_accel_, angular_accel_);
-    const Eigen::Vector3d next_position = net_pull_admittance::integrate_position(
-      position(run_->target.pose), position(base.pose), run_->reference_velocity.head<3>(), dt, lead_);
+    Eigen::Vector3d lead_reference = position(run_->target.pose);
+    for (Eigen::Index axis = 0; axis < 3; ++axis) {
+      if (freeze_target_axes_[static_cast<size_t>(axis)]) {lead_reference(axis) = position(base.pose)(axis);}
+    }
+    Eigen::Vector3d next_position = net_pull_admittance::integrate_position(
+      lead_reference, position(base.pose), run_->reference_velocity.head<3>(), dt, lead_);
+    for (Eigen::Index axis = 0; axis < 3; ++axis) {
+      if (freeze_target_axes_[static_cast<size_t>(axis)]) {
+        next_position(axis) = run_->initial(axis);
+      }
+    }
     if ((next_position - run_->initial).norm() >= run_->handle->get_goal()->max_displacement) {
       begin_stop("MOTION_LIMIT", "Reference would exceed maximum base displacement"); return;
     }
-    const double next_yaw = net_pull_admittance::integrate_yaw(yaw(rotation(run_->target.pose)),
+    const double next_yaw = freeze_target_axes_[3] ? yaw(run_->rotation) :
+      net_pull_admittance::integrate_yaw(yaw(rotation(run_->target.pose)),
       yaw(current_rotation), run_->reference_velocity(3), dt, angular_lead_);
     const Eigen::Quaterniond next_rotation = Eigen::Quaterniond(Eigen::AngleAxisd(
       std::remainder(next_yaw - yaw(run_->rotation), 2.0 * std::acos(-1.0)),
       Eigen::Vector3d::UnitZ())) * run_->rotation;
     run_->target = make_pose(next_position, next_rotation);
     targets_->publish(run_->target); record_target(run_->target); publish_path();
-    if (net_pull_admittance::within_tolerance(run_->error, effort_tolerances_)) {
+    bool within = net_pull_admittance::within_tolerance(run_->error, effort_tolerances_);
+    if (success_on_force_reached_) {
+      within = (enabled_error.cwiseAbs().array() <= wrench_tolerances_.array()).all();
+    }
+    if (!admittance_gains_.isZero(0.0) && within) {
       if (!run_->settled_since) {run_->settled_since = time;}
       run_->force_reached = elapsed(*run_->settled_since, time) >= settle_time_;
     } else {run_->settled_since.reset(); run_->force_reached = false;}
-    Eigen::Vector4d desired = Eigen::Vector4d::Zero();
+    if (success_on_force_reached_ && run_->force_reached) {
+      begin_stop("FORCE_REACHED", "Target wrench maintained within tolerance"); return;
+    }
+    Vector6 desired = Vector6::Zero();
     if (!gains_.isZero(0.0)) {
-      const auto j = pull_net::wrist_jacobian(current_rotation * run_->wrist_position_body,
-        current_rotation.toRotationMatrix() * run_->body_from_wrist);
-      desired = pull_net::compensate(j, run_->filtered, gains_, sign_, damping_, angular_length_);
+      const double wrist_force_z = sign_ * run_->filtered(2);
+      const Eigen::Vector3d base_velocity = wrist_force_z * gains_.head<3>();
+      desired.head<3>() = current_rotation * base_velocity;
+      desired.tail<3>() = current_rotation * (wrist_force_z * gains_.tail<3>());
     }
     if (!desired.allFinite()) {begin_stop("NUMERICAL_ERROR", "Nonfinite compensation velocity"); return;}
-    run_->velocity = pull_net::limit_velocity(desired, run_->velocity, dt,
-      linear_speed_, angular_speed_, linear_accel_, angular_accel_);
+    for (Eigen::Index offset : {0, 3}) {
+      const double speed_limit = offset == 0 ? linear_speed_ : angular_speed_;
+      const double accel_limit = offset == 0 ? linear_accel_ : angular_accel_;
+      auto part = desired.segment<3>(offset);
+      if (part.norm() > speed_limit) {part *= speed_limit / part.norm();}
+      Eigen::Vector3d step = part - run_->velocity.segment<3>(offset);
+      if (step.norm() > accel_limit * dt) {step *= accel_limit * dt / step.norm();}
+      run_->velocity.segment<3>(offset) += step;
+    }
     publish_velocity(run_->velocity);
     feedback(duration);
   }
@@ -737,16 +890,17 @@ private:
     for (size_t i = 0; i < 4; ++i) {msg->controlled_error[i] = run_->error(i);}
     msg->feedforward.header.frame_id = world_frame_; msg->feedforward.header.stamp = now();
     msg->feedforward.twist.linear = vector_message(run_->velocity.head<3>());
-    msg->feedforward.twist.angular.z = run_->velocity(3);
+    msg->feedforward.twist.angular = vector_message(run_->velocity.tail<3>());
     msg->remaining_sec = std::max(0.0, run_->handle->get_goal()->timeout_sec - duration);
     run_->handle->publish_feedback(msg);
   }
 
-  bool active_{false}, reserved_{false};
+  bool active_{false}, reserved_{false}, success_on_force_reached_{false};
   uint64_t generation_{0}, state_sequence_{0};
   std::string world_frame_, base_frame_, task_id_, parameter_name_, action_name_, path_name_, parameter_error_;
   std::string force_topic_;
   std::vector<std::string> command_topics_;
+  std::vector<bool> freeze_target_axes_{false, false, false, false};
   Vector6 gains_{Vector6::Zero()};
   double sign_{1.0}, force_limit_{0.0}, torque_limit_{0.0};
   double state_age_{0.5}, wrench_age_{0.5}, prepare_timeout_{3.0}, stop_timeout_{2.0};
@@ -756,19 +910,27 @@ private:
   double linear_speed_{0.02}, angular_speed_{0.05}, linear_accel_{0.02}, angular_accel_{0.05};
   double lead_{0.05}, max_displacement_{1.0}, angular_lead_{0.1}, path_period_{0.5};
   double settle_time_{0.5}, hold_position_{1e-5}, hold_orientation_{1e-5};
-  Eigen::Vector4d admittance_gains_{Eigen::Vector4d::Zero()};
+  Vector6 admittance_gains_{Vector6::Zero()};
+  Vector6 wrench_tolerances_{Vector6::Constant(2.0)};
   Eigen::Vector4d effort_tolerances_{Eigen::Vector4d::Constant(0.5)};
   PoseStamped accepted_pose_;
   rclcpp::Time accepted_ros_stamp_{0, 0, RCL_ROS_TIME};
   Preparation preparation_{Preparation::Idle};
   std::shared_future<std::vector<rclcpp::Parameter>> read_future_;
+  std::shared_future<std::vector<rcl_interfaces::msg::SetParametersResult>> write_future_;
+  bool restore_required_{false}, parameter_write_value_{false};
+  double restore_timeout_{5.0}, parameter_retry_interval_{0.1};
+  Steady::time_point next_parameter_write_;
+  std::string parameter_write_error_;
   Steady::time_point accepted_at_, state_received_;
   std::unique_ptr<Run> run_;
   TaskState::SharedPtr state_;
   rclcpp::AsyncParametersClient::SharedPtr params_;
   rclcpp_lifecycle::LifecyclePublisher<PoseStamped>::SharedPtr targets_;
   rclcpp_lifecycle::LifecyclePublisher<TwistStamped>::SharedPtr velocities_;
+  rclcpp_lifecycle::LifecyclePublisher<TwistStamped>::SharedPtr stabilize_velocities_;
   rclcpp_lifecycle::LifecyclePublisher<nav_msgs::msg::Path>::SharedPtr paths_;
+  rclcpp_lifecycle::LifecyclePublisher<TwistStamped>::SharedPtr compensation_pub_;
   rclcpp::Subscription<TaskState>::SharedPtr states_;
   rclcpp::Subscription<WrenchStamped>::SharedPtr wrench_sub_;
   rclcpp_action::Server<Admittance>::SharedPtr server_;

@@ -2,7 +2,7 @@
   ros__parameters:
     world_frame: world_ned
     control_rate_hz: 30.0
-    tf_max_age_sec: 0.3
+    tf_max_age_sec: 0.5
     capture_timeout_sec: 2.0
     # Convención del sensor observado: invierte fuerza y momento (seis componentes).
     # +1.0 recupera la reacción externa de la red sobre el robot.

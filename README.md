@@ -120,8 +120,8 @@ Con `robot_namespace:=cirtesub` y la configuración incluida:
 
 | Brazo | Task | Target | Estado |
 | --- | --- | --- | --- |
-| `left` | `left_pose` | `/cirtesub/controller/task_priority/tasks/left_pose/target` | `/cirtesub/controller/task_priority/tasks/left_pose/state` |
-| `right` | `right_pose` | `/cirtesub/controller/task_priority/tasks/right_pose/target` | `/cirtesub/controller/task_priority/tasks/right_pose/state` |
+| `left` | `left_pose` | `/cirtesub/alpha/controller/task_priority/tasks/left_pose/target` | `/cirtesub/alpha/controller/task_priority/tasks/left_pose/state` |
+| `right` | `right_pose` | `/cirtesub/alpha/controller/task_priority/tasks/right_pose/target` | `/cirtesub/alpha/controller/task_priority/tasks/right_pose/state` |
 
 Los targets son `PoseStamped`; el estado es
 `task_priority_kinematic_control/msg/TaskState`. El archivo `config/grasp.yaml`
@@ -422,9 +422,9 @@ Con namespace `cirtesub`, los endpoints por defecto son:
 | Uso | Endpoint |
 | --- | --- |
 | Acción | `/cirtesub/manipulation/pull_net` |
-| Target de base | `/cirtesub/controller/task_priority/tasks/base_pose/target` |
-| Feedforward | `/cirtesub/controller/task_priority/tasks/base_pose/feedforward` |
-| Estado | `/cirtesub/controller/task_priority/tasks/base_pose/state` |
+| Target de base | `/cirtesub/alpha/controller/task_priority/tasks/base_pose/target` |
+| Feedforward | `/cirtesub/alpha/controller/task_priority/tasks/base_pose/feedforward` |
+| Estado | `/cirtesub/alpha/controller/task_priority/tasks/base_pose/state` |
 | Path previsto | `/cirtesub/manipulation/pull_net/path` |
 | Wrench por defecto | `/cirtesub/sensors/alpha_right/wrench/sensed` |
 | Nodo de parámetros remoto | `/cirtesub/alpha/controller/task_priority_controller` |
@@ -495,6 +495,16 @@ la base en XYZ/yaw para alcanzar el wrench solicitado, sin enviar comandos al
 brazo ni al gripper. El brazo debe permanecer inmovilizado externamente.
 Conserva la estabilización de roll/pitch del controlador.
 
+`freeze_target_axes` es un vector de cuatro booleanos en el orden X, Y, Z,
+yaw, en el marco mundial. Cada `true` mantiene esa componente del target en el
+valor medido al aceptar el objetivo, incluso si la base se aleja del target.
+El YAML incluido usa `[false, false, false, true]` para fijar el yaw. Para fijar
+también Z, usar `[false, false, true, true]`. El feedforward de compensación
+permanece activo: esta opción fija el target, no garantiza que el robot permanezca
+físicamente en esa pose. El parámetro se lee al configurar el nodo lifecycle.
+La parada sigue usando la pose medida y restaura `auto_update_target_pose` como
+antes. Solo se admiten exactamente cuatro booleanos.
+
 ```bash
 ros2 launch sura_task_priority_actions net_pull_admittance.launch.py
 ```
@@ -502,9 +512,9 @@ ros2 launch sura_task_priority_actions net_pull_admittance.launch.py
 Para configurar ganancias, pasar una copia editada de
 `config/net_pull_admittance.yaml` mediante `params_file:=/ruta/config.yaml`;
 con el lanzamiento conjunto, usar `net_pull_admittance_params_file`.
-Las ganancias predeterminadas son cero: se supervisan los datos y límites,
-pero no se genera adaptación ni compensación. Configurar ganancias según el
-robot y la rigidez de la red antes de solicitar regulación.
+El YAML incluido configura ganancias no nulas para admittance y compensación
+de yaw; revisar y ajustar las ganancias según el robot y la rigidez de la red
+antes de solicitar regulación.
 
 Ejemplo de objetivo (reacción de la red de +2 N en X del wrist derecho inicial):
 
@@ -532,28 +542,65 @@ puede representar objetivos de momento distintos. La entrada representa la
 reacción **sobre el robot**; `force_sign` permite invertir la lectura medida.
 El wrench objetivo ya debe seguir esa convención y no se invierte.
 
-La ley de avance usa `Jᵀ · (force_sign · wrench_filtrado − wrench_objetivo)`.
-Las cuatro `admittance_gains` convierten los esfuerzos controlables asociados
-a XYZ mundiales y yaw en velocidad de referencia. Las seis
-`compensation_gains` generan feedforward adicional en los ejes del wrist con
-la misma pseudoinversa amortiguada que `PullNet`. Son grupos independientes;
+La ley de avance usa `Jᵀ · (admittance_gains ⊙ (force_sign · wrench_filtrado − wrench_objetivo))`.
+Las seis `admittance_gains` corresponden a fuerza XYZ y momento XYZ en el frame
+actual de la muñeca. Una ganancia cero excluye esa componente del avance y de
+la comprobación de `force_reached`. La configuración predeterminada regula solo
+la fuerza Z. El jacobiano proyecta el resultado a velocidades XYZ mundiales y
+yaw. Las seis `compensation_gains` multiplican la fuerza Z filtrada y corregida
+por `force_sign` del wrist para generar velocidades X, Y, Z, roll, pitch y yaw,
+en ejes del body. Se rotan las velocidades lineal y angular al mundo y se
+reparten: XYZ/yaw a `base_pose`, roll/pitch a `stabilize`. Las ganancias admiten signo. Son grupos independientes;
 todas las ganancias admiten cero. El servidor limita por separado velocidad
 y aceleración de avance y compensación, así como el adelanto lineal/angular
 del target respecto a la base medida.
 
-Con compensación no nula, configurar previamente
-`tasks.base_pose.auto_update_target_pose: false` en el YAML de arranque del
-controlador. La acción solo consulta parámetros: nunca los escribe ni intenta
-restaurarlos. Requiere XYZ/yaw habilitados en la tarea y en los DOF de base.
+La velocidad de compensación calculada y limitada aparece en el campo
+`feedforward` del feedback y se publica también en
+`/cirtesub/manipulation/net_pull_admittance/compensation` como
+`geometry_msgs/msg/TwistStamped`, en ejes del frame mundial. El tópico publica
+la orden completa antes de repartirla entre las dos tareas, incluido cero durante la parada:
+
+```bash
+ros2 topic echo /cirtesub/manipulation/net_pull_admittance/compensation
+```
+
+Las ganancias se leen al configurar el servidor.
+
+Para usar compensación de roll/pitch, `stabilize` debe estar activa y permitir
+inclinación: con `allow_roll_pitch: false` la tarea ignora el feedforward.
+El servicio de la tarea permite habilitarla, por ejemplo:
+
+```bash
+ros2 service call /cirtesub/alpha/controller/task_priority/tasks/stabilize/enable_roll_pitch std_srvs/srv/Trigger '{}'
+```
+
+Comprueba el nombre real con `ros2 service list`. La acción no activa ni restaura
+este modo. `stabilize_feedforward_topic` permite cambiar su topic. Cuando hay
+ganancias de roll/pitch no nulas, se exige que tenga suscriptor; esto no confirma
+que la tarea acepte inclinación. La parada publica cero también en ese topic;
+`hold_confirmed` solo confirma la referencia de la tarea de base.
+
+Antes de mover la base, la acción consulta la configuración y pone
+`tasks.base_pose.auto_update_target_pose` a `false` mediante una petición
+asíncrona. Espera una respuesta exitosa antes de regular, incluso si las ganancias
+son cero. Necesita la versión de task priority que corrige la inversión de mutex
+en los cambios de parámetros. Reintenta los rechazos por controlador ocupado a
+intervalos de `parameter_retry_interval_sec` (0,1 s), dentro de
+`preparation_timeout_sec`. Requiere XYZ/yaw habilitados en la tarea y en los DOF
+de base. Al terminar restaura siempre `true`, aunque antes del objetivo fuera
+`false`; también lo hace al cancelar, abortar o desactivar el servidor.
 **Usar estas referencias de base en exclusiva**: detener `PullNet` y la
 teleoperación antes de iniciar esta acción. La exclusión de objetivos es local
 a este servidor; no arbitra otros publicadores.
 
-Las fases son `PREPARING`, `REGULATING`, `HOLDING` y `STOPPING`. Tras mantener
-los cuatro errores controlables dentro de `effort_tolerances` durante
-`settle_time_sec`, entra en `HOLDING`; si salen, vuelve a `REGULATING`.
-Continúa regulando hasta cancelación o timeout: alcanzar la fuerza no produce
-un resultado de éxito. El feedback conserva el residual completo de seis
+Las fases son `PREPARING`, `REGULATING`, `HOLDING` y `STOPPING`. Con
+`success_on_force_reached: true`, la acción termina con éxito tras mantener las
+componentes activas dentro de `wrench_tolerances` durante `settle_time_sec` y
+confirmar la referencia de parada. El YAML predeterminado exige ±2 N en Z
+durante 10 s. Si el error sale del margen, el contador vuelve a cero. Con la
+opción desactivada, continúa regulando hasta cancelación o timeout; usa
+`effort_tolerances` para indicar HOLDING. El feedback conserva el residual completo de seis
 componentes; los cuatro esfuerzos controlables no permiten imponer seis
 componentes independientes.
 
@@ -566,8 +613,19 @@ desactivación también detienen la acción. En cada parada se publica
 feedforward cero y un target basado en la pose medida, esperando confirmación
 del estado del controlador durante `stop_timeout_sec`. `hold_confirmed` indica
 confirmación de esas referencias, sin certificar inmovilidad física. Si faltan
-datos, se informa que no pudo confirmarse; esta espera puede prolongar la
-entrega del resultado más allá del timeout de ejecución.
+datos, se informa que no pudo confirmarse. Después de confirmar la parada o
+agotar esa espera, restaura `auto_update_target_pose: true` y espera confirmación
+hasta `parameter_restore_timeout_sec` (5 s). Estas esperas pueden prolongar la
+entrega del resultado más allá del timeout de ejecución. No envía `true` hasta
+recibir la respuesta de cualquier escritura anterior de `false`, para evitar
+que una respuesta tardía deje el controlador en el modo equivocado.
+
+Si no logra confirmar la restauración, informa `PARAMETER_RESTORE_ERROR`, sigue
+reintentándola en segundo plano y rechaza nuevos objetivos y limpieza lifecycle
+hasta resolverla. En una cancelación conserva el estado ROS `CANCELED` y detalla
+el error de restauración en el resultado. Esto requiere mantener el proceso en
+marcha: terminarlo o perder permanentemente la conexión impide garantizar la
+restauración remota.
 
 `/cirtesub/manipulation/net_pull_admittance/path` publica un `nav_msgs/Path`
 reliable/transient local con el **historial de targets**, hasta 2000 poses,
@@ -577,9 +635,11 @@ es una trayectoria futura ni una medición del recorrido ejecutado.
 Se incluyen pruebas numéricas de transformación, cambio de origen, proyección,
 signo, límites y convergencia con una red elástica, y pruebas launch de
 regulación, perturbación, cancelación, timeout, pérdidas de datos, ganancias
-cero, path persistente y ausencia de comandos al brazo/escrituras de parámetros.
+cero, path persistente y ausencia de comandos al brazo. Las comprobaciones de
+parámetros de NetPullAdmittance ahora esperan la desactivación automática del
+objetivo de pose y su restauración a `true`, incluidos reintentos por ocupación.
 Estas pruebas requieren compilar las interfaces para ejecutarse; durante esta
-implementación únicamente se realizan comprobaciones estáticas.
+implementación únicamente se revisa el código, sin compilar ni ejecutar pruebas.
 
 ## EstimateNetWrench: estimación de jalado sin Stonefish
 

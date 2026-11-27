@@ -24,6 +24,19 @@ inline Eigen::Vector4d controlled_error(const pull_net::Matrix64 & jacobian,
   const Vector6 & measured, const Vector6 & desired)
 {return jacobian.transpose() * (measured - desired);}
 
+inline Vector6 enabled_wrench_error(const Vector6 & error, const Vector6 & gains)
+{
+  Vector6 enabled = error;
+  for (Eigen::Index i = 0; i < enabled.size(); ++i) {
+    if (gains(i) == 0.0) {enabled(i) = 0.0;}
+  }
+  return enabled;
+}
+
+inline Eigen::Vector4d reference_velocity(const pull_net::Matrix64 & jacobian,
+  const Vector6 & error, const Vector6 & gains)
+{return jacobian.transpose() * gains.cwiseProduct(error);}
+
 inline bool within_tolerance(const Eigen::Vector4d & error, const Eigen::Vector4d & tolerance)
 {return error.allFinite() && (error.cwiseAbs().array() <= tolerance.array()).all();}
 

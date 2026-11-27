@@ -29,7 +29,7 @@ from tf2_ros import StaticTransformBroadcaster, TransformBroadcaster
 from sura_task_priority_actions.action import NetPullAdmittance
 
 ROOT = '/test_admittance'
-TASK = ROOT + '/controller/task_priority/tasks/base_pose'
+TASK = ROOT + '/alpha/controller/task_priority/tasks/base_pose'
 ACTION = ROOT + '/manipulation/net_pull_admittance'
 
 
@@ -59,7 +59,15 @@ class TestNetPullAdmittance(unittest.TestCase):
 
         def parameters(values):
             if cls.current:
-                cls.current.parameter_writes.extend(p.name for p in values)
+                cls.current.parameter_writes.extend((p.name, p.value) for p in values)
+                for p in values:
+                    if p.name == 'tasks.base_pose.auto_update_target_pose':
+                        counter = 'reject_restore_attempts' if p.value else 'reject_disable_attempts'
+                        if getattr(cls.current, counter) > 0:
+                            setattr(cls.current, counter, getattr(cls.current, counter) - 1)
+                            return SetParametersResult(
+                                successful=False,
+                                reason='Task priority is busy; retry the parameter update')
             return SetParametersResult(successful=True)
 
         cls.parameter_callback = cls.node.add_on_set_parameters_callback(parameters)
@@ -112,6 +120,7 @@ class TestNetPullAdmittance(unittest.TestCase):
     def setUp(self):
         self.handle = None
         self.parameter_writes = []
+        self.reject_disable_attempts = self.reject_restore_attempts = 0
         self.follow = True
         self.echo = True
         self.enabled = True
@@ -226,10 +235,14 @@ class TestNetPullAdmittance(unittest.TestCase):
         self.assertTrue(self.handle.accepted)
         return self.handle
 
-    def result(self, expected_auto=False):
+    def result(self, expected_auto=True):
         result = self.future(self.handle.get_result_async())
         self.pump(0.05)
-        self.assertEqual(self.parameter_writes, [], "NetPullAdmittance must never write controller parameters")
+        self.assertTrue(self.parameter_writes)
+        self.assertTrue(all(name == 'tasks.base_pose.auto_update_target_pose'
+                            for name, _ in self.parameter_writes))
+        self.assertEqual(self.parameter_writes[-1],
+                         ('tasks.base_pose.auto_update_target_pose', True))
         self.assertEqual(self.node.get_parameter('tasks.base_pose.auto_update_target_pose').value,
                          expected_auto)
         last = self.velocities[-1].twist
@@ -241,9 +254,9 @@ class TestNetPullAdmittance(unittest.TestCase):
         self.assertTrue(self.future(self.handle.cancel_goal_async()).goals_canceling)
         return self.result()
 
-    def configure_server_gains(self, gains, admittance=None):
+    def configure_server_gains(self, gains, admittance=None, success=None, settle=None):
         # Only the action server's own parameters are changed, while unconfigured.
-        # The fake controller's parameters must never be written by NetPullAdmittance.
+        # The action manages only auto_update_target_pose on the fake controller.
         request = ChangeState.Request()
         for transition in (Transition.TRANSITION_DEACTIVATE, Transition.TRANSITION_CLEANUP):
             request.transition.id = transition
@@ -251,6 +264,10 @@ class TestNetPullAdmittance(unittest.TestCase):
         values = [Parameter('compensation_gains', value=gains)]
         if admittance is not None:
             values.append(Parameter('admittance_gains', value=admittance))
+        if success is not None:
+            values.append(Parameter('success_on_force_reached', value=success))
+        if settle is not None:
+            values.append(Parameter('settle_time_sec', value=settle))
         response = self.future(self.server_parameters.set_parameters(values))
         self.assertTrue(all(r.successful for r in response.results))
         for transition in (Transition.TRANSITION_CONFIGURE, Transition.TRANSITION_ACTIVATE):
@@ -259,6 +276,20 @@ class TestNetPullAdmittance(unittest.TestCase):
         self.assertTrue(self.client.wait_for_server(timeout_sec=5.0))
         self.wait(lambda: self.state_pub.get_subscription_count() > 0)
         self.pump(0.15)
+
+    def test_success_after_stable_force_and_confirmed_hold(self):
+        try:
+            self.configure_server_gains([0.0] * 6, [0.02] * 6, True, 0.3)
+            self.stiffness = 0.0
+            self.start(force=0.0, timeout=3.0)
+            result = self.result()
+            self.assertEqual(result.status, GoalStatus.STATUS_SUCCEEDED)
+            self.assertTrue(result.result.success)
+            self.assertTrue(result.result.force_reached)
+            self.assertTrue(result.result.hold_confirmed)
+            self.assertEqual(result.result.reason, 'FORCE_REACHED')
+        finally:
+            self.configure_server_gains([0.0] * 6, [0.02] * 6, False, 0.1)
 
     def test_elastic_net_holding_disturbance_cancel_and_history(self):
         self.start(timeout=16.0)
@@ -332,9 +363,9 @@ class TestNetPullAdmittance(unittest.TestCase):
                 self.publish_wrench = False
             self.assertEqual(self.result().result.reason, 'DATA_LOSS')
 
-    def test_zero_gains_supervise_without_motion_or_parameter_writes(self):
+    def test_zero_gains_supervise_without_motion_and_restore_pose_option(self):
         try:
-            self.configure_server_gains([0.0] * 6, [0.0] * 4)
+            self.configure_server_gains([0.0] * 6, [0.0] * 6)
             self.node.set_parameters([Parameter(
                 'tasks.base_pose.auto_update_target_pose', value=True)])
             self.parameter_writes.clear()
@@ -344,7 +375,7 @@ class TestNetPullAdmittance(unittest.TestCase):
         finally:
             self.node.set_parameters([Parameter(
                 'tasks.base_pose.auto_update_target_pose', value=False)])
-            self.configure_server_gains([0.0] * 6, [0.02, 0.02, 0.02, 0.02])
+            self.configure_server_gains([0.0] * 6, [0.02] * 6)
 
     def test_invalid_and_concurrent_goals(self):
         for kwargs in ({'force': float('nan')}, {'frame': ''}, {'distance': 0.0},
@@ -373,10 +404,10 @@ class TestNetPullAdmittance(unittest.TestCase):
             request.transition.id = Transition.TRANSITION_ACTIVATE
             self.assertTrue(self.future(self.change_client.call_async(request)).success)
 
-    def test_compensation_limits_and_explicit_target_precondition(self):
+    def test_compensation_limits_and_automatic_pose_option(self):
         try:
-            self.configure_server_gains([0.001] * 6)
-            self.force[0] = 2.0
+            self.configure_server_gains([-0.001, 0.0, 0.0, 0.0, 0.0, 0.0])
+            self.force[2] = 2.0
             self.start()
             self.wait(lambda: any(v.twist.linear.x < -1e-5 for v in self.velocities))
             for msg in self.velocities:
@@ -391,8 +422,11 @@ class TestNetPullAdmittance(unittest.TestCase):
             self.node.set_parameters([Parameter(
                 'tasks.base_pose.auto_update_target_pose', value=True)])
             self.parameter_writes.clear()
+            self.feedback.clear()
             self.start()
-            self.assertEqual(self.result(expected_auto=True).result.reason, 'PARAMETER_ERROR')
+            self.wait(lambda: any(f.phase in ('REGULATING', 'HOLDING') for f in self.feedback))
+            self.assertFalse(self.node.get_parameter('tasks.base_pose.auto_update_target_pose').value)
+            self.assertTrue(self.cancel().result.hold_confirmed)
         finally:
             if self.handle and self.handle.accepted:
                 self.future(self.handle.cancel_goal_async())
@@ -400,3 +434,39 @@ class TestNetPullAdmittance(unittest.TestCase):
             self.node.set_parameters([Parameter(
                 'tasks.base_pose.auto_update_target_pose', value=False)])
             self.configure_server_gains([0.0] * 6)
+
+    def test_busy_pose_option_updates_retry_and_restore_after_cancel(self):
+        self.node.set_parameters([Parameter(
+            'tasks.base_pose.auto_update_target_pose', value=True)])
+        self.parameter_writes.clear()
+        self.reject_disable_attempts = 2
+        self.start(timeout=8.0)
+        self.wait(lambda: any(f.phase in ('REGULATING', 'HOLDING') for f in self.feedback))
+        self.assertFalse(self.node.get_parameter('tasks.base_pose.auto_update_target_pose').value)
+        self.reject_restore_attempts = 2
+        result = self.cancel()
+        self.assertEqual(result.status, GoalStatus.STATUS_CANCELED)
+        self.assertIn('auto_update_target_pose restored to true', result.result.message)
+        self.assertGreaterEqual(sum(not value for _, value in self.parameter_writes), 3)
+        self.assertGreaterEqual(sum(value for _, value in self.parameter_writes), 3)
+
+    def test_restore_timeout_rejects_new_goals_until_background_restore_completes(self):
+        self.start(timeout=8.0)
+        self.wait(lambda: any(f.phase in ('REGULATING', 'HOLDING') for f in self.feedback))
+        self.reject_restore_attempts = 10000
+        try:
+            self.assertTrue(self.future(self.handle.cancel_goal_async()).goals_canceling)
+            result = self.future(self.handle.get_result_async())
+            self.assertEqual(result.status, GoalStatus.STATUS_CANCELED)
+            self.assertFalse(result.result.success)
+            self.assertEqual(result.result.reason, 'PARAMETER_RESTORE_ERROR')
+            self.assertFalse(self.node.get_parameter('tasks.base_pose.auto_update_target_pose').value)
+            self.assertFalse(self.goal().accepted)
+        finally:
+            self.reject_restore_attempts = 0
+            self.wait(lambda: self.node.get_parameter('tasks.base_pose.auto_update_target_pose').value)
+            self.pump(0.1)
+        self.feedback.clear()
+        self.start(timeout=8.0)
+        self.wait(lambda: any(f.phase in ('REGULATING', 'HOLDING') for f in self.feedback))
+        self.assertTrue(self.cancel().result.hold_confirmed)

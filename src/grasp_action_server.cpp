@@ -131,7 +131,7 @@ private:
         if (arm.task_id.empty()) {throw std::invalid_argument(prefix + ".task_id is empty");}
         auto target = get_parameter(prefix + ".target_topic").as_string();
         auto state = get_parameter(prefix + ".state_topic").as_string();
-        const auto base = root + "/controller/task_priority/tasks/" + arm.task_id;
+        const auto base = root + "/alpha/controller/task_priority/tasks/" + arm.task_id;
         arm.target_topic = resolve(target.empty() ? base + "/target" : target);
         arm.state_topic = resolve(state.empty() ? base + "/state" : state);
         arm.publisher = create_publisher<PoseStamped>(arm.target_topic, rclcpp::QoS(1).reliable());

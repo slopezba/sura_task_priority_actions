@@ -29,7 +29,7 @@ from tf2_ros import StaticTransformBroadcaster, TransformBroadcaster
 from sura_task_priority_actions.action import PullNet
 
 ROOT = '/test_pull'
-TASK = ROOT + '/controller/task_priority/tasks/base_pose'
+TASK = ROOT + '/alpha/controller/task_priority/tasks/base_pose'
 ACTION = ROOT + '/manipulation/pull_net'
 
 

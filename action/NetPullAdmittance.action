@@ -6,7 +6,7 @@ string force_topic
 float64 max_displacement             # Maximum base displacement norm, metres.
 float64 timeout_sec                  # Total monotonic deadline including HOLDING.
 ---
-bool success                        # No automatic success: regulate until cancel/timeout.
+bool success                        # Optional success after stable wrench and confirmed hold.
 string reason
 string message
 bool hold_confirmed

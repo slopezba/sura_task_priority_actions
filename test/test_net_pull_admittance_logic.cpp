@@ -43,6 +43,23 @@ TEST(NetPullAdmittance, ProjectionIncludesWristLeverAndCorrectPullingSign)
   EXPECT_GT((measured - desired).norm(), 1);
 }
 
+TEST(NetPullAdmittance, WristZGainsIgnoreOtherWrenchComponents)
+{
+  const Eigen::Matrix3d rotation = Eigen::AngleAxisd(
+    std::acos(-1.0) / 2, Eigen::Vector3d::UnitY()).toRotationMatrix();
+  const auto j = pull::wrist_jacobian(Eigen::Vector3d::Zero(), rotation);
+  pull::Vector6 error; error << 100, -200, 5, 20, 30, 40;
+  pull::Vector6 gains = pull::Vector6::Zero(); gains(2) = 0.002;
+  const auto velocity = adm::reference_velocity(j, error, gains);
+  EXPECT_NEAR(velocity(0), 0.01, 1e-12);
+  EXPECT_NEAR(velocity(1), 0.0, 1e-12);
+  EXPECT_NEAR(velocity(2), 0.0, 1e-12);
+  EXPECT_NEAR(velocity(3), 0.0, 1e-12);
+  const auto enabled = adm::enabled_wrench_error(error, gains);
+  EXPECT_NEAR(enabled(2), 5.0, 1e-12);
+  EXPECT_NEAR(enabled.norm(), 5.0, 1e-12);
+}
+
 TEST(NetPullAdmittance, ReferenceLeadAndYawWrap)
 {
   const auto p = adm::integrate_position(Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero(),
